@@ -54,7 +54,10 @@ tumour or vascular invasion are left out of the evaluation.
 ## Run
 
 ```bash
-./run_all.sh cohort/manifest.csv /path/to/data work
+# the study's cohort, with its registrations pinned (see "Registration" below)
+./run_all.sh cohort/manifest.csv /path/to/data work cohort/transforms.csv
+# any other cohort: registered with VALIS
+./run_all.sh my_manifest.csv /path/to/data work
 ```
 
 or stage by stage (`python -m msi_words --work work <stage>`, each stage caches its output
@@ -90,10 +93,15 @@ while a slide is binned.
 * **k-means**: scikit-learn. The study ran the cohort agreement analysis with cuML on the
   GPU (used automatically if installed); the partitions differ, the agreement ranges
   barely do.
-* **VALIS.** A registration is deterministic in this environment, but VALIS versions and
-  settings move the rigid transform by a few µm. On the study's data, re-registering from
-  scratch moved the pixel centres by a median of 7 µm (pixels are 100 µm, CONCH tiles
-  224 µm) and changed < 0.1 % of the labels.
+* **Registration.** VALIS is deterministic in this environment, but it does not reproduce
+  the study's registrations: re-registering the 58 slides from scratch moved most slides by
+  ~15 µm, and 5 slides by enough to change their QC outcome (52 instead of 51 pass). The
+  chain MSI → scan → H&E is affine, so the study's registrations are shipped as one 2 × 3
+  affine per slide in [cohort/transforms.csv](cohort/transforms.csv);
+  `register --transforms cohort/transforms.csv` recomputes holes, labels and QC from the
+  raw files but takes the MSI → H&E map from there. It reproduces the study's pixel maps
+  (coordinates within 0.02 px, identical labels and QC). For a new cohort, run `register`
+  without it and check `registration/<slide>/overlay.png`; `export-transforms` pins your own.
 
 ## Validation against the study's own outputs
 
@@ -103,6 +111,7 @@ The pipeline was checked against the intermediate files of the original study co
 |---|---|
 | `msi` | same 2,902 masses and pixels; max relative difference 1.4 × 10⁻⁶ (float rounding of the GPU filters) |
 | `register` (holes, mapping with the study's VALIS registrations, labels, QC flags) | identical |
+| `register --transforms cohort/transforms.csv` | coordinates within 0.02 px, labels and QC identical |
 | annotation labels | identical on all 57 annotated slides |
 | `encode` (CONCH, Virchow2, UNI2-h, PLIP) | identical up to float16 rounding (cosine 1.0000) |
 
@@ -112,6 +121,11 @@ PAPER_NUMBERS_PLACEHOLDER
 
 The architecture comparison of Part A (“Larger Models”) (spectral and spatial transformers, 7 × 7 context MLP),
 which does not change any conclusion, is not part of this repository.
+
+## Citation
+
+Ilias Rmouque, Hélène Cazier, Aurélie Beaufrère, Audrey Beaufils, Cédric Wemmert.
+*Querying Mass Spectrometry Imaging with Words through Pathology Foundation Models.*
 
 ## Layout
 
@@ -131,4 +145,5 @@ msi_words/
   figures.py       registration and cluster-map figures
   report.py        the paper's tables
 cohort/manifest.csv   the study's 58 slides (51 pass QC)
+cohort/transforms.csv the study's registrations, MSI grid -> H&E affine per slide
 ```

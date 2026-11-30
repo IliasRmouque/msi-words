@@ -14,15 +14,18 @@ Every stage reads and writes under one work directory (``--work``, default ``./w
       results/                      one folder per analysis, paper tables in results/paper/
 """
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
-WORK = Path("work")
+# the environment variable carries the work directory into joblib worker processes
+WORK = Path(os.environ.get("MSI_WORDS_WORK", "work")).resolve()
 
 
 def set_work(path):
     global WORK
     WORK = Path(path).resolve()
+    os.environ["MSI_WORDS_WORK"] = str(WORK)
 
 
 def work(*parts) -> Path:

@@ -27,6 +27,7 @@ Extras    95% patient-bootstrap CIs (2000 resamples) and paired differences;
 results/part_b_<space>/  (loco/ inside)
 """
 
+import os
 import pickle
 import time
 
@@ -136,13 +137,16 @@ def he_embeddings(pixels, proj):
     path = out_dir() / "he_embedding.npy"
     if path.exists():
         return np.load(path, mmap_mode="r")
-    out = np.lib.format.open_memmap(path, mode="w+", dtype=np.float16, shape=(len(pixels), proj.shape[1]))
+    tmp = path.with_suffix(".tmp.npy")                  # written whole, then renamed: no partial cache
+    out = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=(len(pixels), proj.shape[1]))
     for name in pixels.slide_names:
         source = cohort.study_rows(cohort.load_pixel_map(name))
         raw = np.asarray(np.load(embedding_path(SPACE, name), mmap_mode="r")[source], np.float32)
         image = raw @ proj
         out[pixels.rows_of(name)] = (image / np.linalg.norm(image, axis=1, keepdims=True)).astype(np.float16)
     out.flush()
+    del out
+    os.replace(tmp, path)
     return np.load(path, mmap_mode="r")
 
 
@@ -377,8 +381,10 @@ def run():
             pickle.dump(res, open(fold_dir / f"f{f}.pkl", "wb"))
             torch.cuda.empty_cache()
         for e, p in paths.items():
-            np.save(p, oof[e])
-        np.save(out_dir() / "oof_logits.npy", oof_logits)
+            np.save(p.with_suffix(".tmp.npy"), oof[e])
+            os.replace(p.with_suffix(".tmp.npy"), p)
+        np.save(out_dir() / "oof_logits.tmp.npy", oof_logits)
+        os.replace(out_dir() / "oof_logits.tmp.npy", out_dir() / "oof_logits.npy")
     folds = [pickle.load(open(fold_dir / f"f{f}.pkl", "rb")) for f in range(PARAMS.n_folds)]
     pd.DataFrame([r for o in folds for r in o["fidelity"]]).round(4).to_csv(out_dir() / "fidelity.csv", index=False)
     pd.DataFrame([r for o in folds for r in o["retrieval"]]).round(4).to_csv(out_dir() / "retrieval.csv", index=False)

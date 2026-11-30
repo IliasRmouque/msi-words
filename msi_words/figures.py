@@ -94,7 +94,6 @@ def msi_rgb(slide, pixel_map):
 
 def registration_figure(slide):
     import cv2
-    import tifffile
     from matplotlib.patches import Rectangle
     plt = _plt()
     row = manifest.slide_row(slide)
@@ -108,7 +107,7 @@ def registration_figure(slide):
     print(f"  MSI -> H&E affine fit, max residual {resid * mpp:.2g} um")
     M_scan_he = M_msi_he @ np.linalg.inv(M_msi_scan)
 
-    scan = tifffile.imread(row.scan)
+    scan = cv2.imread(str(row.scan), cv2.IMREAD_COLOR)[..., ::-1].copy()   # as in registration: OpenCV reads LZW TIFFs
     poly = mis_polygon(row.mis)
     regions = annotations.read_aperio_xml(row.annotation) if row.annotation else []
     rgb = msi_rgb(slide, pm)
@@ -118,9 +117,7 @@ def registration_figure(slide):
     to_crop = np.array([[1, 0, -x0], [0, 1, -y0], [0, 0, 1]], float) @ to_thumb
     he_c = he[y0:y1, x0:x1]
     hw = (he_c.shape[1], he_c.shape[0])
-    if scan.ndim == 2:
-        scan = np.repeat(scan[..., None], 3, axis=2)
-    scan_w = cv2.warpAffine(scan[..., :3], (to_crop @ M_scan_he)[:2], hw, flags=cv2.INTER_LINEAR,
+    scan_w = cv2.warpAffine(scan, (to_crop @ M_scan_he)[:2], hw, flags=cv2.INTER_LINEAR,
                             borderValue=(255, 255, 255))
     tile = max(hw) // 8
     yy, xx = np.mgrid[:hw[1], :hw[0]]

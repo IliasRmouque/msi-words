@@ -4,3 +4,4 @@ work/
 *.egg-info/
 .pytest_cache/
 work_exact/
+work_pinned/

@@ -114,9 +114,10 @@ def grid_spacing(x, y, he_xy, mpp):
 
 # --------------------------------------------------------------------------- one slide
 
-def map_slide(row, scan_he=None):
+def map_slide(row, scan_he=None, transform=None):
     """Pixel map and QC row of one slide. scan_he: (scan slide, H&E slide) to reuse a
-    registration (VALIS slide objects); registered here otherwise."""
+    registration (VALIS slide objects); transform: a pinned 2 x 3 affine from the MSI grid
+    (x, y) to H&E level-0 pixels, used instead of VALIS; registered with VALIS otherwise."""
     import openslide
     out_dir = config.work("registration", row.slide)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -129,9 +130,12 @@ def map_slide(row, scan_he=None):
     msi_row = np.flatnonzero(keep)
     x, y = x_all[keep], y_all[keep]
 
-    scan_slide, he_slide = scan_he or register_scan_to_he(row.scan, row.he, out_dir / "valis")
-    scan_xy = apply(matrix, x - 1, y - 1)
-    he_xy = np.asarray(scan_slide.warp_xy_from_to(scan_xy, he_slide, non_rigid=False), dtype=float)
+    if transform is not None:
+        he_xy = np.c_[x, y, np.ones(len(x))] @ np.asarray(transform, float).T
+    else:
+        scan_slide, he_slide = scan_he or register_scan_to_he(row.scan, row.he, out_dir / "valis")
+        scan_xy = apply(matrix, x - 1, y - 1)
+        he_xy = np.asarray(scan_slide.warp_xy_from_to(scan_xy, he_slide, non_rigid=False), dtype=float)
 
     slide = openslide.OpenSlide(row.he)
     mpp = float(slide.properties["openslide.mpp-x"])
@@ -183,7 +187,34 @@ def qc_pass(qc):
         & (qc.frac_on_tissue >= PARAMS.qc_min_on_tissue)
 
 
-def run(slides=None):
+TRANSFORM_COLUMNS = ("a11", "a12", "a13", "a21", "a22", "a23")
+
+
+def load_transforms(path):
+    """slide -> 2 x 3 affine (MSI grid x, y, 1 -> H&E level-0 x, y)."""
+    table = pd.read_csv(path)
+    return {r.slide: np.array([getattr(r, c) for c in TRANSFORM_COLUMNS]).reshape(2, 3) for r in table.itertuples()}
+
+
+def export_transforms(out):
+    """The MSI grid -> H&E affine of every registered slide (the chain is affine: residual
+    ~1e-10 um), so a registration can be pinned and shared without the VALIS files."""
+    rows = []
+    for slide in manifest.load().slide:
+        path = config.work("registration", f"{slide}.parquet")
+        if not path.exists():
+            continue
+        pm = pd.read_parquet(path)
+        G = np.c_[pm.x.values, pm.y.values, np.ones(len(pm))].astype(float)
+        A, *_ = np.linalg.lstsq(G, pm[["he_x", "he_y"]].to_numpy(float), rcond=None)
+        rows.append({"slide": slide, **dict(zip(TRANSFORM_COLUMNS, A.T.ravel()))})
+    pd.DataFrame(rows).to_csv(out, index=False, float_format="%.10g")
+    print(f"{len(rows)} transforms -> {out}")
+
+
+def run(slides=None, transforms=None):
+    """transforms: CSV of pinned MSI -> H&E affines (export_transforms); VALIS otherwise."""
+    pinned = load_transforms(transforms) if transforms else {}
     qc_path = config.work("registration_qc.csv")
     previous = pd.read_csv(qc_path) if qc_path.exists() else pd.DataFrame(columns=["slide"])
     rows = {r["slide"]: r for r in previous.to_dict("records")}
@@ -196,7 +227,9 @@ def run(slides=None):
             continue
         t0 = time.time()
         try:
-            rows[row.slide] = map_slide(row)
+            if transforms and row.slide not in pinned:
+                raise KeyError(f"no pinned transform for {row.slide} in {transforms}")
+            rows[row.slide] = map_slide(row, transform=pinned.get(row.slide))
             r = rows[row.slide]
             print(f"  {row.slide}: {r['spacing_um']:.0f} um, on tissue {r['frac_on_tissue']:.2f} "
                   f"({time.time() - t0:.0f}s)", flush=True)

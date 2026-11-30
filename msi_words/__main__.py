@@ -4,7 +4,9 @@ Stages, in order (each caches its output under the work directory and skips fini
 
   manifest --from CSV [--data-root DIR]   check the cohort's files, copy the manifest into work/
   msi                                     imzML -> nominal-mass spectra (msi/)
-  register                                MSI -> scan -> H&E, annotations, QC (registration/)
+  register [--transforms CSV]             MSI -> scan -> H&E, annotations, QC (registration/);
+                                          --transforms: pinned affines instead of VALIS
+  export-transforms OUT                   write the registered MSI -> H&E affines
   encode MODEL                            H&E tile embeddings: conch, virchow2, uni2_h, plip
   preprocess                              pixel table, processed features, training sample
   part-a [agreement|features|clusters]    Part A (default: all three)
@@ -38,6 +40,9 @@ def main():
     p.add_argument("--overwrite", action="store_true")
     p = sub.add_parser("register")
     p.add_argument("--slides", nargs="*", help="(re-)register only these slides")
+    p.add_argument("--transforms", help="CSV of pinned MSI -> H&E affines (cohort/transforms.csv) instead of VALIS")
+    p = sub.add_parser("export-transforms")
+    p.add_argument("out")
     p = sub.add_parser("encode")
     p.add_argument("model", choices=["conch", "virchow2", "uni2_h", "plip"])
     p.add_argument("--slides", nargs="*")
@@ -71,7 +76,10 @@ def main():
         msi.run(args.slides, args.overwrite)
     elif args.stage == "register":
         from . import registration
-        registration.run(args.slides)
+        registration.run(args.slides, args.transforms)
+    elif args.stage == "export-transforms":
+        from . import registration
+        registration.export_transforms(args.out)
     elif args.stage == "encode":
         from . import encode
         encode.run(args.model, args.slides, args.batch_size, args.workers)
