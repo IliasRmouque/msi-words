@@ -153,7 +153,27 @@ The pipeline was checked against the intermediate files of the original study co
 | annotation labels | identical on all 57 annotated slides |
 | `encode` (CONCH, Virchow2, UNI2-h, PLIP) | identical up to float16 rounding (cosine 1.0000) |
 
-PAPER_NUMBERS_PLACEHOLDER
+Then every stage after `register` was re-run in this repository (`register --transforms`,
+`preprocess`, `part-a`, `part-b`, `loco`, `maps`, `report`). This is how the paper's numbers compare:
+
+| paper result | paper | this code |
+|---|---|---|
+| Table 1, linear CKA (C–V / C–U / V–U) | 0.54 / 0.65 / 0.66 | 0.54 / 0.65 / 0.66 |
+| Table 1, cluster ARI k = 6–40 (cuML) | 0.31–0.40 / 0.34–0.47 / 0.39–0.46 | 0.31–0.40 / 0.34–0.47 / 0.38–0.46 |
+| Table 1, cluster ARI k = 6–40 (scikit-learn) | – | 0.32–0.43 / 0.35–0.54 / 0.39–0.51 |
+| Table 2, MSI → embeddings (all 24 scores) | – | difference 0.000 on every score |
+| Table 3, bal. acc. MSI (k = 3/6/10/20/40) | 0.79 / 0.57 / 0.47 / 0.34 / 0.23 | 0.79 / 0.56 / 0.47 / 0.34 / 0.23 |
+| Table 3, AMI MSI | 0.46 / 0.43 / 0.41 / 0.43 / 0.43 | 0.46 / 0.43 / 0.41 / 0.43 / 0.43 |
+| Table 3, bal. acc. H&E | 0.94 / 0.90 / 0.85 / 0.76 / 0.64 | 0.94 / 0.90 / 0.84 / 0.76 / 0.65 |
+| Table 4, 3-class bal. acc. (H&E / ridge / cosine / InfoNCE / supervised) | 0.75 / 0.74 / 0.73 / 0.66 / 0.71 | identical |
+| Table 4, LOCO (ridge / supervised) | 0.73 / 0.59 | identical |
+| PLIP anchor, open-vocabulary median r | 0.28 / 0.32 / 0.21 | identical |
+
+The prediction of CONCH, Virchow2, UNI2-h and joint clusters matches the study's runs to
+the fourth decimal place. Only the consensus clustering changes, because it is built from
+k-means partitions that cuML and scikit-learn split differently. That moves the
+Table 3 averages by up to 0.01. For the same reason, the cluster maps in `figures` have the
+same boundaries as the paper's figure but different cluster numbers and colours.
 
 ## Not included
 
