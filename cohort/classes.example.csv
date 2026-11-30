@@ -1,0 +1,11 @@
+name,class
+Tumor HCC,HCC
+Hepatocellular carcinoma,HCC
+Tumor CCA,CCA
+Cholangiocarcinoma,CCA
+Normal liver,NTL
+Non-tumoral,NTL
+Tumor,generic
+Necrosis,exclude
+Ignore,exclude
+<outside>,NTL

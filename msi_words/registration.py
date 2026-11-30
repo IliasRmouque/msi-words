@@ -1,7 +1,8 @@
 """MSI pixel -> H&E level-0 coordinates, through the optical scan of the MSI instrument.
 
   1. MSI grid -> scan.  The .mis file holds the acquisition polygon drawn by the operator
-     on the scan, in scan pixels. The MSI pixels cover the same region with the same
+     on the scan, in scan pixels (or, without FlexImaging, a GeoJSON / Aperio / ASAP XML
+     polygon drawn on the scan; see `acquisition_polygon`). The MSI pixels cover the same region with the same
      shape, so the axis-aligned scaling + shift that maps the extremes of the MSI pixel
      set (x - 1, y - 1) onto the extremes of the polygon places the MSI on the scan.
   2. Holes.  MSI pixels that fall on bright glass in the scan (Otsu threshold of the scan
@@ -23,12 +24,27 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import pandas as pd
 
-from . import annotations, config, manifest
+from . import annotations, config, manifest, slides
 from . import msi as msi_io
 from .config import PARAMS
 
 
 # --------------------------------------------------------------------------- 1. MSI -> scan
+
+def acquisition_polygon(path):
+    """Vertices of the acquisition area(s), scan pixels: a FlexImaging .mis, or any polygon
+    file `annotations.read_regions` reads (GeoJSON, Aperio or ASAP XML), all regions together.
+    Only the extremes of the vertices are used (step 1)."""
+    if not annotations._is_json(path):
+        root = ET.parse(path).getroot()
+        if root.find("Area") is not None:
+            return mis_polygon(path)
+    regions = annotations.read_regions(path)
+    points = [p for _, polygon in regions for p in polygon.exterior.coords]
+    if not points:
+        raise ValueError(f"{path}: no polygon found")
+    return np.array(points, dtype=float)
+
 
 def mis_polygon(path):
     """Vertices of the acquisition area(s) in a FlexImaging .mis file, scan pixels."""
@@ -61,9 +77,7 @@ def apply(matrix, x, y):
 def hole_mask(scan_path, x, y, matrix):
     """True for MSI pixels on bright glass in the scan."""
     import cv2
-    scan = cv2.imread(str(scan_path), cv2.IMREAD_GRAYSCALE)
-    if scan is None:
-        raise IOError(f"cannot read {scan_path}")
+    scan = slides.read_scan(scan_path, grey=True)
     inverse = np.linalg.inv(matrix)
     resampled = cv2.warpAffine(scan, inverse[:2], (int(np.max(x)), int(np.max(y))))
     glass = cv2.threshold(resampled, 200, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
@@ -118,13 +132,12 @@ def map_slide(row, scan_he=None, transform=None):
     """Pixel map and QC row of one slide. scan_he: (scan slide, H&E slide) to reuse a
     registration (VALIS slide objects); transform: a pinned 2 x 3 affine from the MSI grid
     (x, y) to H&E level-0 pixels, used instead of VALIS; registered with VALIS otherwise."""
-    import openslide
     out_dir = config.work("registration", row.slide)
     out_dir.mkdir(parents=True, exist_ok=True)
     _, xy, _ = msi_io.load(row.slide)
     x_all, y_all = xy.x.values, xy.y.values
 
-    matrix = msi_to_scan_matrix(x_all, y_all, mis_polygon(row.mis))
+    matrix = msi_to_scan_matrix(x_all, y_all, acquisition_polygon(row.mis))
     np.savetxt(out_dir / "msi_to_scan.txt", matrix)
     keep = ~hole_mask(row.scan, x_all, y_all, matrix)
     msi_row = np.flatnonzero(keep)
@@ -137,8 +150,8 @@ def map_slide(row, scan_he=None, transform=None):
         scan_xy = apply(matrix, x - 1, y - 1)
         he_xy = np.asarray(scan_slide.warp_xy_from_to(scan_xy, he_slide, non_rigid=False), dtype=float)
 
-    slide = openslide.OpenSlide(row.he)
-    mpp = float(slide.properties["openslide.mpp-x"])
+    slide = slides.open_slide(row.he)
+    mpp = slide.mpp
     width, height = slide.dimensions
     mask, downsample, thumb = tissue_mask(slide)
     in_bounds = (he_xy[:, 0] >= 0) & (he_xy[:, 0] < width) & (he_xy[:, 1] >= 0) & (he_xy[:, 1] < height)
@@ -147,7 +160,7 @@ def map_slide(row, scan_he=None, transform=None):
     on_tissue = np.zeros(len(x), bool)
     on_tissue[in_bounds] = mask[v[in_bounds], u[in_bounds]]
 
-    terms = (annotations.label_points(he_xy, annotations.read_aperio_xml(row.annotation))
+    terms = (annotations.label_points(he_xy, annotations.read_regions(row.annotation))
              if row.annotation else np.full(len(x), "fnt", dtype=object))
     table = pd.DataFrame({"msi_row": msi_row.astype(np.int64), "x": x.astype(np.int32), "y": y.astype(np.int32),
                           "he_x": he_xy[:, 0].astype(np.float32), "he_y": he_xy[:, 1].astype(np.float32),

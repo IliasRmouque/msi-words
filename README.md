@@ -3,7 +3,9 @@
 Code to reproduce the paper from the raw files: MALDI-MSI (`.imzML`/`.ibd`), the
 FlexImaging method file holding the acquisition polygon (`.mis`), the optical scan
 taken by the MSI instrument (`.tif`), and the H&E whole-slide image (`.svs`) of the same
-section with its pathologist annotation (Aperio `.xml`).
+section with its pathologist annotation (Aperio `.xml`). Open formats are accepted too:
+OME-TIFF and other OpenSlide formats for the H&E, GeoJSON or ASAP XML for the polygon and
+the annotation, and a class file for other region names (see "Data" below).
 
 ```
 imzML ──► nominal-mass spectra ──┐
@@ -38,18 +40,54 @@ One CSV row per slide (see [cohort/manifest.csv](cohort/manifest.csv), the study
 | `patient` | patient id: all slides of a patient fall in the same fold |
 | `campaign` | MSI acquisition campaign (only for leave-one-campaign-out) |
 | `imzml` | `.imzML`, with its `.ibd` next to it (continuous mode) |
-| `mis` | `.mis` with the `<Area><Point>` acquisition polygon in scan pixels |
-| `scan` | optical scan `.tif` the polygon was drawn on |
-| `he` | H&E `.svs`, stained after MSI on the same section |
-| `annotation` | Aperio ImageScope `.xml` on that H&E (may be empty) |
+| `mis` | acquisition polygon in scan pixels: FlexImaging `.mis` (`<Area><Point>`), or GeoJSON / Aperio XML / ASAP XML |
+| `scan` | optical scan the polygon was drawn on (`.tif`, any image OpenCV reads, or OME-TIFF) |
+| `he` | H&E whole-slide image, stained after MSI on the same section: any OpenSlide format (`.svs`, `.ndpi`, `.mrxs`, `.scn`, …) or OME-TIFF |
+| `annotation` | annotation on that H&E, level-0 pixels (may be empty): Aperio ImageScope `.xml`, ASAP `.xml` or GeoJSON (QuPath export) |
+
+Formats are recognised from the file content. OME-TIFF is read with pyvips (pyramids as
+SubIFDs or as successive pages, interleaved or planar RGB, pixel size from `PhysicalSizeX`);
+the other slides with OpenSlide (pixel size from `openslide.mpp-x`, else the TIFF resolution
+tags). For a polygon, only the extremes of its vertices are used, all regions together. In a
+GeoJSON annotation the region name is the QuPath classification, else `properties.name`;
+holes are kept. In ASAP XML it is `PartOfGroup`.
 
 Relative paths are resolved against `--data-root`. If your files follow the study's
 layout `<root>/<slide>/MALDI/{*.imzML,*.mis,*.tif}` and `<root>/<slide>/WSI/{*.svs,*.xml}`,
-`python -m msi_words build-manifest <root> manifest.csv` writes one; check it when a
-folder holds several candidate files. Annotation region names are mapped to the three
+`python -m msi_words build-manifest <root> manifest.csv` writes one (it also takes a
+`.geojson` polygon when there is no `.mis`, other slide formats, and `.geojson` annotations);
+check it when a folder holds several candidate files. Annotation region names are mapped to the three
 classes as in the study: `fnt` (non-tumoural liver, NTL), `chc` (HCC), `cck`/`cca` (CCA).
 Pixels outside every region are NTL; pixels in several regions, grey zones, unspecified
 tumour or vascular invasion are left out of the evaluation.
+
+**Other region names.** For annotations with other names, give a class file mapping them
+onto the three classes (example: [cohort/classes.example.csv](cohort/classes.example.csv)):
+
+```csv
+name,class
+Tumor HCC,HCC
+Cholangiocarcinoma,CCA
+Normal liver,NTL
+Tumor,generic
+Necrosis,exclude
+<outside>,NTL
+```
+
+```bash
+python -m msi_words --work work manifest --from my_manifest.csv --data-root DIR --classes my_classes.csv
+CLASSES=my_classes.csv ./run_all.sh my_manifest.csv DIR work      # or through run_all.sh
+```
+
+`class` is `NTL`, `CCA`, `HCC`, `exclude` (or empty: left out of the evaluation) or
+`generic`, a label that defers to the other regions under a pixel (like the study's
+`tumeur`: with `Tumor HCC` the pixel is HCC, alone it is left out). Names are matched
+without regard to case; names missing from the file are left out (the `manifest` stage
+lists them). `<outside>` is the class of pixels in no region (NTL by default). A pixel in
+several regions takes their class when, generic ones aside, they all agree; otherwise it
+is left out. The file is copied to `work/classes.csv`; running `manifest` without
+`--classes` removes it and restores the study's names. The classes are applied from
+`preprocess` on, so after changing the file re-run `preprocess` and the later stages.
 
 ## Run
 
@@ -67,7 +105,7 @@ and skips finished work; `python -m msi_words -h` lists them):
 |---|---|---|---|
 | `manifest --from CSV --data-root DIR` | checks the files, copies the manifest | | |
 | `msi` | top-hat baseline (50 bins), Gaussian σ = 1 px, max per nominal mass (2,902 masses, 599–3,500 Da) | Data | ~2 min/slide (CPU; CuPy used if installed) |
-| `register` | `.mis` polygon → MSI-to-scan scaling; glass holes removed; VALIS rigid scan→H&E; annotations; QC (grid step 100 ± 10 µm, ≥ 92 % on tissue) | Registration, Fig. 1 | ~1 min/slide |
+| `register` | acquisition polygon → MSI-to-scan scaling; glass holes removed; VALIS rigid scan→H&E; annotations; QC (grid step 100 ± 10 µm, ≥ 92 % on tissue) | Registration, Fig. 1 | ~1 min/slide |
 | `encode conch\|virchow2\|uni2_h\|plip` | tile centred on every pixel at 0.5 µm/px: 448 px (224 µm) for CONCH, 224 px (112 µm) for the others | Pairing | ~2.5 h (CONCH), ~4 h each (Virchow2, UNI2-h) |
 | `preprocess` | pixel table, processed embeddings (stripe removal, σ = 1 smoothing), cohort PCA, training sample (3,000 px/slide) | Pairing | ~20 min |
 | `part-a` | `agreement` (CKA, cluster ARI), `features` (MSI → embeddings), `clusters` (MSI → five clusterings) | Part A, Tables 1–3 | a few hours (GPU) |
@@ -133,8 +171,9 @@ Ilias Rmouque, Hélène Cazier, Aurélie Beaufrère, Audrey Beaufils, Cédric We
 msi_words/
   manifest.py      the cohort table
   msi.py           imzML -> nominal-mass spectra
-  registration.py  .mis affine, holes, VALIS, annotations, QC
-  annotations.py   Aperio XML, region names -> classes
+  registration.py  polygon affine, holes, VALIS, annotations, QC
+  slides.py        whole-slide images (OpenSlide, OME-TIFF) and scans
+  annotations.py   Aperio / ASAP XML, GeoJSON, region names -> classes
   encoders.py      CONCH, Virchow2, UNI2-h, PLIP
   encode.py        tiles and embeddings
   preprocess.py    grid filters, pixel table, cohort PCA, training sample
@@ -146,4 +185,5 @@ msi_words/
   report.py        the paper's tables
 cohort/manifest.csv   the study's 58 slides (51 pass QC)
 cohort/transforms.csv the study's registrations, MSI grid -> H&E affine per slide
+cohort/classes.example.csv  example class file: other region names -> NTL / CCA / HCC
 ```

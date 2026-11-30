@@ -5,28 +5,36 @@ Columns
     patient     patient id: all slides of a patient fall in the same fold
     campaign    MSI acquisition campaign (only needed for leave-one-campaign-out)
     imzml       MSI data (.imzML, with its .ibd next to it)
-    mis         FlexImaging method file holding the acquisition polygon (.mis)
-    scan        optical scan of the slide taken by the MSI instrument (.tif), aligned with the .mis
-    he          H&E whole-slide image, stained after MSI on the same section (.svs)
-    annotation  Aperio ImageScope annotation of the H&E (.xml), may be empty
+    mis         acquisition polygon on the scan, in scan pixels: FlexImaging method file
+                (.mis), or GeoJSON / Aperio XML / ASAP XML
+    scan        optical scan of the slide taken by the MSI instrument (.tif, or any image
+                OpenCV or tifffile reads, OME-TIFF included), aligned with the polygon
+    he          H&E whole-slide image, stained after MSI on the same section: any OpenSlide
+                format (.svs, .ndpi, .mrxs, .scn, ...) or OME-TIFF
+    annotation  annotation of the H&E in level-0 pixels, may be empty: Aperio ImageScope
+                XML, ASAP XML or GeoJSON (QuPath)
 
 Relative paths are resolved against --data-root.
 
 `build_from_folders` writes a manifest from the folder layout the study used,
 <root>/<slide>/MALDI/{*.imzML, *.mis, *.tif} and <root>/<slide>/WSI/{*.svs, *.xml},
 with the file choice rules of the study: the shortest .imzML, .mis and .tif name; the H&E
-is the .svs named like an annotation .xml, otherwise the one whose name ends in _HE / _HES;
-the annotation is the .xml named like the H&E, else <slide>.xml. Check the result: when a
+is the slide named like an annotation, otherwise the one whose name ends in _HE / _HES;
+the annotation is the one named like the H&E, else <slide>.xml / .geojson. Other formats
+are picked up the same way: a .geojson polygon in MALDI/ when there is no .mis, any
+whole-slide format of `slides.SLIDE_SUFFIXES` and .geojson / .json annotations in WSI/
+(an .svs is preferred when several slides share a name). Check the result: when a
 folder holds several candidates, edit the manifest by hand.
 """
 
 import os
 import re
+import shutil
 from pathlib import Path
 
 import pandas as pd
 
-from . import config
+from . import config, slides
 
 COLUMNS = ("slide", "patient", "campaign", "imzml", "mis", "scan", "he", "annotation")
 FILES = ("imzml", "mis", "scan", "he", "annotation")
@@ -51,8 +59,10 @@ def load(path=None, data_root=None) -> pd.DataFrame:
     return table[list(COLUMNS)]
 
 
-def install(source, data_root=None):
-    """Copy the manifest into the work directory with absolute paths, and check the files."""
+def install(source, data_root=None, classes=None):
+    """Copy the manifest into the work directory with absolute paths, and check the files.
+    `classes`: a class file (annotations.read_class_map) mapping region names onto the three
+    classes, copied to work/classes.csv; without it, the study's region names apply."""
     table = load(source, data_root)
     problems = []
     for row in table.itertuples():
@@ -66,9 +76,31 @@ def install(source, data_root=None):
             problems.append(f"{row.slide}: no .ibd next to {row.imzml}")
     if problems:
         raise FileNotFoundError("\n".join(problems))
+    from . import annotations
+    mapping = annotations.read_class_map(classes) if classes else None     # check it before installing
     config.manifest_path().parent.mkdir(parents=True, exist_ok=True)
     table.to_csv(config.manifest_path(), index=False)
+    target = annotations.class_map_path()
+    if classes:
+        shutil.copyfile(classes, target)
+        names = _region_names(table)
+        unknown = sorted(n for n in names if n.lower() not in mapping)
+        print(f"class file: {len(mapping) - 1} names -> {target}")
+        if unknown:
+            print(f"  region names not in the class file (left out of the evaluation): {', '.join(unknown)}")
+    elif target.exists():
+        target.unlink()
+        print(f"no --classes: removed {target}, the study's region names apply")
     return table
+
+
+def _region_names(table):
+    from . import annotations
+    names = set()
+    for path in table.annotation:
+        if path:
+            names.update(name.strip() for name, _ in annotations.read_regions(path))
+    return names
 
 
 def slide_row(slide):
@@ -91,19 +123,24 @@ def build_from_folders(root, out, metadata=None):
         if not maldi.is_dir() or not wsi.is_dir():
             continue
         imzml = _shortest([p for p in maldi.iterdir() if p.suffix == ".imzML"])
-        mis = _shortest([p for p in maldi.iterdir() if p.suffix == ".mis"])
-        scan = _shortest([p for p in maldi.iterdir() if p.suffix.lower() == ".tif"])
-        xmls = sorted(p for p in wsi.iterdir() if p.suffix == ".xml")
-        svs = sorted(p for p in wsi.iterdir() if p.suffix == ".svs")
-        # the annotated H&E: an .svs with an .xml of the same name; else the _HE / _HES slide
-        he = next((x.with_suffix(".svs") for x in xmls if x.with_suffix(".svs").exists()), None)
+        mis = _shortest([p for p in maldi.iterdir() if p.suffix == ".mis"]) \
+            or _shortest([p for p in maldi.iterdir() if p.suffix.lower() == ".geojson"])
+        scan = _shortest([p for p in maldi.iterdir() if p.suffix.lower() == ".tif"]) \
+            or _shortest([p for p in maldi.iterdir() if p.name.lower().endswith((".tiff", ".ome.tif", ".ome.tiff"))])
+        files = sorted(wsi.iterdir())
+        notes = [p for p in files if p.suffix.lower() in (".xml", ".geojson", ".json")]
+        # .svs first, so the study's choice is unchanged when several slides share a name
+        wsis = sorted((p for p in files if p.name.lower().endswith(slides.SLIDE_SUFFIXES)),
+                      key=lambda p: (p.suffix.lower() != ".svs", p.name))
+        # the annotated H&E: a slide named like an annotation; else the _HE / _HES slide
+        he = next((w for x in notes for w in wsis if slides.stem(w) == slides.stem(x)), None)
         if he is None:
-            he = next((p for p in svs if re.search(r"(?:^|_)HES?(?:_\d+)?$", p.stem, re.I)), None)
-        # its annotation: the .xml named like it, else <slide>.xml, else the only .xml
-        annotation = next((x for x in xmls if he is not None and x.stem == he.stem), None) \
-            or next((x for x in xmls if x.stem == folder.name), None) or (xmls[0] if len(xmls) == 1 else None)
+            he = next((p for p in wsis if re.search(r"(?:^|_)HES?(?:_\d+)?$", slides.stem(p), re.I)), None)
+        # its annotation: the one named like it, else <slide>.xml / .geojson, else the only one
+        annotation = next((x for x in notes if he is not None and slides.stem(x) == slides.stem(he)), None) \
+            or next((x for x in notes if slides.stem(x) == folder.name), None) or (notes[0] if len(notes) == 1 else None)
         if not (imzml and mis and scan and he):
-            print(f"  {folder.name}: skipped (missing imzML, mis, tif or svs)")
+            print(f"  {folder.name}: skipped (missing imzML, polygon, scan or H&E)")
             continue
         rows.append({"slide": folder.name, "patient": folder.name.split("-")[0], "campaign": "",
                      "imzml": imzml, "mis": mis, "scan": scan, "he": he, "annotation": annotation or ""})

@@ -2,7 +2,9 @@
 
 Stages, in order (each caches its output under the work directory and skips finished work):
 
-  manifest --from CSV [--data-root DIR]   check the cohort's files, copy the manifest into work/
+  manifest --from CSV [--data-root DIR] [--classes CSV]
+                                          check the cohort's files, copy the manifest into work/;
+                                          --classes: region name -> NTL/CCA/HCC for other annotations
   msi                                     imzML -> nominal-mass spectra (msi/)
   register [--transforms CSV]             MSI -> scan -> H&E, annotations, QC (registration/);
                                           --transforms: pinned affines instead of VALIS
@@ -31,6 +33,7 @@ def main():
     p = sub.add_parser("manifest")
     p.add_argument("--from", dest="source", required=True)
     p.add_argument("--data-root")
+    p.add_argument("--classes", help="CSV name,class mapping annotation region names onto NTL / CCA / HCC")
     p = sub.add_parser("build-manifest")
     p.add_argument("root")
     p.add_argument("out")
@@ -66,7 +69,7 @@ def main():
 
     if args.stage == "manifest":
         from . import manifest
-        table = manifest.install(args.source, args.data_root)
+        table = manifest.install(args.source, args.data_root, args.classes)
         print(f"{len(table)} slides, {table.patient.nunique()} patients -> {config.manifest_path()}")
     elif args.stage == "build-manifest":
         from . import manifest

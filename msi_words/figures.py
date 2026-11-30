@@ -1,6 +1,6 @@
 """The paper's illustrations: registration chain and cluster maps on one slide.
 
-registration   (a) MSI PCA on its grid, (b) step 1: MSI grid scaled onto the .mis polygon
+registration   (a) MSI PCA on its grid, (b) step 1: MSI grid scaled onto the acquisition polygon
                on the scan, (c) step 2: scan / H&E checkerboard, (d) H&E annotations,
                (e) MSI in the H&E frame, (f) one MSI pixel and its 224 um CONCH tile.
                MSI -> H&E is affine (rigid chain), recovered exactly from the pixel map.
@@ -13,12 +13,12 @@ results/figures/registration_<slide>.{pdf,png}, cluster_maps_<slide>_k<k>.png
 import numpy as np
 import pandas as pd
 
-from . import annotations, cohort, config, manifest
+from . import annotations, cohort, config, manifest, slides
 from . import msi as msi_io
 from .config import MODEL_LABELS, MODELS, PARAMS
 from .learn import kmeans, predict_in_batches
 from .preprocess import global_sample, tic_sqrt
-from .registration import mis_polygon
+from .registration import acquisition_polygon
 
 PALETTE = ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948",
            "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac"]
@@ -58,8 +58,7 @@ def apply(M, pts):
 
 
 def he_thumbnail(he_file, downsample=16):
-    import openslide
-    wsi = openslide.OpenSlide(he_file)
+    wsi = slides.open_slide(he_file)
     level = wsi.get_best_level_for_downsample(downsample)
     ds = wsi.level_downsamples[level]
     return wsi, ds, np.asarray(wsi.read_region((0, 0), level, wsi.level_dimensions[level]).convert("RGB"))
@@ -99,7 +98,7 @@ def registration_figure(slide):
     row = manifest.slide_row(slide)
     pm = cohort.load_pixel_map(slide)
     wsi, ds, he = he_thumbnail(row.he)
-    mpp = float(wsi.properties["openslide.mpp-x"])
+    mpp = wsi.mpp
 
     shift = np.array([[1, 0, -1], [0, 1, -1], [0, 0, 1]], float)          # step 1 acts on (x - 1, y - 1)
     M_msi_scan = np.loadtxt(config.work("registration", slide, "msi_to_scan.txt")) @ shift
@@ -107,9 +106,9 @@ def registration_figure(slide):
     print(f"  MSI -> H&E affine fit, max residual {resid * mpp:.2g} um")
     M_scan_he = M_msi_he @ np.linalg.inv(M_msi_scan)
 
-    scan = cv2.imread(str(row.scan), cv2.IMREAD_COLOR)[..., ::-1].copy()   # as in registration: OpenCV reads LZW TIFFs
-    poly = mis_polygon(row.mis)
-    regions = annotations.read_aperio_xml(row.annotation) if row.annotation else []
+    scan = slides.read_scan(row.scan)
+    poly = acquisition_polygon(row.mis)
+    regions = annotations.read_regions(row.annotation) if row.annotation else []
     rgb = msi_rgb(slide, pm)
 
     to_thumb = np.diag([1 / ds, 1 / ds, 1])
@@ -147,7 +146,7 @@ def registration_figure(slide):
                      for x, y in zip(pm.x, pm.y)])
     ax.scatter(grid_scan[edge, 0] - bx0, grid_scan[edge, 1] - by0, s=0.6, c="#ffd21f", lw=0, label="MSI grid, scaled")
     p = np.vstack([poly, poly[:1]])
-    ax.plot(p[:, 0] - bx0, p[:, 1] - by0, color="#d1453b", lw=1, label="acquisition polygon (.mis)")
+    ax.plot(p[:, 0] - bx0, p[:, 1] - by0, color="#d1453b", lw=1, label="acquisition polygon")
     ax.legend(loc="lower left", fontsize=5.5, frameon=True, markerscale=12, handlelength=1.2)
     title(ax, "b", "Step 1: MSI → optical scan")
 

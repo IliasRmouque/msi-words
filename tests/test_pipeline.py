@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy import ndimage as ndi
 
-from msi_words import annotations, config, learn, preprocess, registration
+from msi_words import annotations, config, learn, preprocess, registration, slides
 
 
 # --------------------------------------------------------------------------- MSI loading
@@ -93,6 +93,141 @@ def test_label_points_and_classes(tmp_path):
     assert list(terms) == ["CHC", "CHC, tumeur", "tumeur", "fnt", "CHC"]   # boundary counts as inside
     assert list(annotations.three_class(terms)) == [2, 2, -1, 0, 2]
     assert annotations.three_class(["cck", "CCA", "zone grise", "fnt, iv"]).tolist() == [1, 1, -1, -1]
+
+
+_SQUARES = [("CHC", [(0, 0), (10, 0), (10, 10), (0, 10)]), ("tumeur", [(5, 5), (20, 5), (20, 20), (5, 20)])]
+
+
+def _aperio(path):
+    body = "".join(f'<Annotation Name="{n}"><Regions><Region><Vertices>'
+                   + "".join(f'<Vertex X="{x}" Y="{y}"/>' for x, y in pts)
+                   + "</Vertices></Region></Regions></Annotation>" for n, pts in _SQUARES)
+    path.write_text(f"<Annotations>{body}</Annotations>")
+    return path
+
+
+def _geojson(path, collection=True):
+    import json
+    features = [{"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [pts + pts[:1]]},
+                 "properties": {"classification": {"name": n}, "objectType": "annotation"}} for n, pts in _SQUARES]
+    features.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 1]}, "properties": {}})
+    path.write_text(json.dumps({"type": "FeatureCollection", "features": features} if collection else features))
+    return path
+
+
+def _asap(path):
+    body = "".join(f'<Annotation Name="Annotation {i}" Type="Polygon" PartOfGroup="{n}"><Coordinates>'
+                   + "".join(f'<Coordinate Order="{k}" X="{x}" Y="{y}"/>' for k, (x, y) in enumerate(pts))
+                   + "</Coordinates></Annotation>" for i, (n, pts) in enumerate(_SQUARES))
+    path.write_text(f"<ASAP_Annotations><Annotations>{body}</Annotations><AnnotationGroups/></ASAP_Annotations>")
+    return path
+
+
+@pytest.mark.parametrize("writer", [_aperio, _geojson, lambda p: _geojson(p, collection=False), _asap])
+def test_annotation_formats_agree(tmp_path, writer):
+    regions = annotations.read_regions(writer(tmp_path / "a.annotation"))     # format sniffed from content
+    terms = annotations.label_points([[1, 1], [7, 7], [15, 15], [30, 30]], regions)
+    assert list(terms) == ["CHC", "CHC, tumeur", "tumeur", "fnt"]
+
+
+def test_geojson_keeps_holes(tmp_path):
+    import json
+    ring = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+    hole = [[4, 4], [6, 4], [6, 6], [4, 6], [4, 4]]
+    (tmp_path / "a.geojson").write_text(json.dumps({"type": "MultiPolygon", "coordinates": [[ring, hole]]}))
+    terms = annotations.label_points([[1, 1], [5, 5]], annotations.read_regions(tmp_path / "a.geojson"))
+    assert list(terms) == ["", "fnt"]
+
+
+def test_acquisition_polygon_from_mis_or_geojson(tmp_path):
+    import json
+    mis = tmp_path / "a.mis"
+    mis.write_text("<ImagingSequence><Area Name='R00'><Point>100,200</Point><Point>746,200</Point>"
+                   "<Point>746,560</Point><Point>100,560</Point></Area></ImagingSequence>")
+    geo = tmp_path / "a.geojson"
+    geo.write_text(json.dumps({"type": "Feature", "properties": {"name": "MSI"}, "geometry": {
+        "type": "Polygon", "coordinates": [[[100, 200], [746, 200], [746, 560], [100, 560], [100, 200]]]}}))
+    a, b = registration.acquisition_polygon(mis), registration.acquisition_polygon(geo)
+    np.testing.assert_array_equal(a.min(0), b.min(0))
+    np.testing.assert_array_equal(a.max(0), b.max(0))
+
+
+def test_class_file(tmp_path):
+    path = tmp_path / "classes.csv"
+    path.write_text("name,class\nTumor HCC,HCC\n Cholangio ,cca\nNormal,NTL\nTumor,generic\nNecrosis,exclude\n"
+                    "Stroma,\n<outside>,exclude\n")
+    mapping = annotations.read_class_map(path)
+    terms = ["tumor hcc", "Cholangio", "Normal", "Tumor", "Necrosis", "Stroma", "Unknown", "fnt",
+             "Tumor HCC, Tumor", "Tumor, Cholangio", "Tumor HCC, Tumor HCC", "Tumor HCC, Cholangio",
+             "Normal, Necrosis", "Tumor HCC, Unknown"]
+    assert annotations.three_class(terms, mapping).tolist() == [2, 1, 0, -1, -1, -1, -1, -1,
+                                                                2, 1, 2, -1, -1, -1]
+    path.write_text("name,class\nTumor,carcinoma\n")
+    with pytest.raises(ValueError, match="line 2"):
+        annotations.read_class_map(path)
+
+
+def test_class_file_installed_with_the_manifest(tmp_path, monkeypatch):
+    from msi_words import manifest
+    monkeypatch.setattr(config, "WORK", tmp_path / "work")
+    for name in ("a.imzML", "a.ibd", "a.mis", "a.tif", "a.svs"):
+        (tmp_path / name).write_text("")
+    geo = tmp_path / "a.geojson"
+    _geojson(geo)
+    (tmp_path / "m.csv").write_text("slide,patient,imzml,mis,scan,he,annotation\n"
+                                    "a,p,a.imzML,a.mis,a.tif,a.svs,a.geojson\n")
+    (tmp_path / "classes.csv").write_text("name,class\nCHC,HCC\n")
+    assert annotations.three_class(["CHC", "chc, tumeur"]).tolist() == [2, 2]        # study rules
+    manifest.install(tmp_path / "m.csv", classes=tmp_path / "classes.csv")
+    assert annotations.three_class(["CHC", "chc, tumeur", "fnt"]).tolist() == [2, -1, 0]
+    manifest.install(tmp_path / "m.csv")                                           # back to the study's
+    assert annotations.three_class(["chc, tumeur"]).tolist() == [2]
+
+
+# --------------------------------------------------------------------------- slide formats
+
+def _ome_tiff(path, image, mpp, subifds, planar=False):
+    import tifffile
+    levels = [image, image[::2, ::2], image[::4, ::4]]
+    metadata = {"axes": "CYX" if planar else "YXS", "PhysicalSizeX": mpp, "PhysicalSizeXUnit": "µm",
+                "PhysicalSizeY": mpp, "PhysicalSizeYUnit": "µm"}
+    arr = lambda a: np.moveaxis(a, 2, 0) if planar else a
+    kw = dict(tile=(64, 64), photometric="minisblack" if planar else "rgb")
+    with tifffile.TiffWriter(path, ome=True, bigtiff=True) as tif:
+        if subifds:
+            tif.write(arr(levels[0]), subifds=2, metadata=metadata, **kw)
+            for level in levels[1:]:
+                tif.write(arr(level), subfiletype=1, metadata=None, **kw)
+        else:
+            tif.write(arr(levels[0]), metadata=metadata, **kw)
+            for level in levels[1:]:
+                tif.write(arr(level), metadata=None, **kw)
+
+
+@pytest.mark.parametrize("subifds,planar", [(True, False), (False, False), (True, True)])
+def test_ome_tiff_slide(tmp_path, subifds, planar):
+    pytest.importorskip("pyvips")
+    image = np.random.default_rng(0).integers(0, 255, (300, 400, 3), dtype=np.uint8)
+    path = tmp_path / "he.ome.tif"
+    _ome_tiff(path, image, 0.25, subifds, planar)
+    slide = slides.open_slide(path)
+    assert isinstance(slide, slides.OmeTiffSlide) and slide.mpp == pytest.approx(0.25)
+    assert slide.dimensions == (400, 300) and slide.level_count == 3
+    np.testing.assert_allclose(slide.level_downsamples, [1, 2, 4])
+    assert slide.get_best_level_for_downsample(3) == 1
+    region = np.asarray(slide.read_region((390, 100), 0, (20, 10)))       # half off the right edge
+    np.testing.assert_array_equal(region[:, :10, :3], image[100:110, 390:400])
+    assert (region[:, :10, 3] == 255).all() and (region[:, 10:, 3] == 0).all()
+    low = np.asarray(slide.read_region((40, 80), 1, (30, 20)))
+    np.testing.assert_array_equal(low[..., :3], image[::2, ::2][40:60, 20:50])
+    assert slides.stem(path) == "he"
+
+
+def test_scan_from_ome_tiff_planar(tmp_path):
+    image = np.random.default_rng(1).integers(0, 255, (60, 80, 3), dtype=np.uint8)
+    path = tmp_path / "scan.ome.tif"
+    _ome_tiff(path, image, 5.0, subifds=True, planar=True)
+    np.testing.assert_array_equal(slides.read_scan(path), image)
 
 
 # --------------------------------------------------------------------------- grid filters

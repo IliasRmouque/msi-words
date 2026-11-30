@@ -14,7 +14,7 @@ import time
 import numpy as np
 from PIL import Image
 
-from . import cohort, config
+from . import cohort, config, slides
 from .config import PARAMS
 from .encoders import build_encoder
 
@@ -47,9 +47,8 @@ class TileDataset:
         return len(self.centres)
 
     def __getitem__(self, i):
-        import openslide
         if self.slide is None:                 # one file handle per worker
-            self.slide = openslide.OpenSlide(self.he_file)
+            self.slide = slides.open_slide(self.he_file)
         x, y = self.centres[i]
         return self.preprocess(read_tile(self.slide, x, y, self.size))
 
