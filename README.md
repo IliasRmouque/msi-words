@@ -162,8 +162,7 @@ which does not change any conclusion, is not part of this repository.
 
 ## Citation
 
-Ilias Rmouque, Hélène Cazier, Aurélie Beaufrère, Audrey Beaufils, Cédric Wemmert.
-*Querying Mass Spectrometry Imaging with Words through Pathology Foundation Models.*
+*Anonymised for peer review*
 
 ## Layout
 
